@@ -1,52 +1,48 @@
-name: Converter MOC3 do Google Drive para INP
+name: Converter MOC3 para INP
 
 on:
+  push:
   workflow_dispatch:
-    inputs:
-      link_drive:
-        description: 'Cole aqui o link de compartilhamento do Google Drive'
-        required: true
-        type: string
 
 jobs:
   converter:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Instalar gdown e baixar o .zip do Google Drive
+      - name: Baixar modelo do Google Drive
         run: |
           pip install gdown
           mkdir -p modelo
-          gdown --fuzzy "${{ github.event.inputs.link_drive }}" -O modelo.zip
+          gdown "1dVNXNkcJqH1dQBzMybL5lu8anqK-OnJd" -O modelo.zip
           unzip -q modelo.zip -d modelo/
           rm modelo.zip
 
-      - name: Instalar compilador Rust
+      - name: Instalar Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Instalar dependências gráficas do Linux
+      - name: Instalar dependencias Linux
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libudev-dev pkg-config libx11-dev libxi-dev libgl1-mesa-dev
 
-      - name: Clonar e compilar o MINT CLI
+      - name: Baixar e compilar MINT
         run: |
-          git clone https://github.com /tmp/mint
+          REPO="InsanityLabs/MINT_Moc3_INochi_Translator"
+          git clone "https://github.com{REPO}.git" /tmp/mint
           cd /tmp/mint
           cargo build --release --bin mint-cli
 
-      - name: Converter .moc3 para .inp e .inx
+      - name: Converter para INP e INX
         run: |
           mkdir -p saida
           MOC_FILE=$(find modelo -name "*.moc3" | head -n 1)
           if [ -z "$MOC_FILE" ]; then
-            echo "Erro: Nenhum arquivo .moc3 encontrado dentro do .zip"
+            echo "Erro: Nenhum arquivo .moc3 encontrado"
             exit 1
           fi
-          echo "Convertendo: $MOC_FILE"
           /tmp/mint/target/release/mint-cli export "$MOC_FILE" "saida/avatar" --inp --inx
 
-      - name: Disponibilizar arquivos convertidos para download
+      - name: Salvar resultado para download
         uses: actions/upload-artifact@v4
         with:
           name: modelo-inochi2d
