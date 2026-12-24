@@ -11,35 +11,42 @@ jobs:
     steps:
       - name: Baixar modelo do Google Drive
         run: |
-          pip install gdown
+          pip install --upgrade gdown
           mkdir -p modelo
-          gdown "1dVNXNkcJqH1dQBzMybL5lu8anqK-OnJd" -O modelo.zip
-          unzip -q modelo.zip -d modelo/
-          rm modelo.zip
+          gdown "1dVNXNkcJqH1dQBzMybL5lu8anqK-OnJd" -O arquivo_baixado
+          if unzip -t arquivo_baixado >/dev/null 2>&1; then
+            unzip -q arquivo_baixado -d modelo/
+            rm arquivo_baixado
+          else
+            mv arquivo_baixado modelo/avatar.moc3
+          fi
 
-      - name: Instalar Rust
+      - name: Instalar compilador Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Instalar dependencias Linux
+      - name: Instalar dependencias do sistema
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libudev-dev pkg-config libx11-dev libxi-dev libgl1-mesa-dev
 
-      - name: Baixar e compilar MINT
+      - name: Baixar e compilar MINT CLI
         run: |
-          REPO="InsanityLabs/MINT_Moc3_INochi_Translator"
-          git clone "https://github.com{REPO}.git" /tmp/mint
+          USER_NAME="InsanityLabs"
+          REPO_NAME="MINT_Moc3_INochi_Translator"
+          git clone "https://github.com" /tmp/mint
           cd /tmp/mint
           cargo build --release --bin mint-cli
 
       - name: Converter para INP e INX
         run: |
           mkdir -p saida
-          MOC_FILE=$(find modelo -name "*.moc3" | head -n 1)
+          MOC_FILE=$(find modelo -iname "*.moc3" | head -n 1)
           if [ -z "$MOC_FILE" ]; then
-            echo "Erro: Nenhum arquivo .moc3 encontrado"
+            echo "Erro: Nenhum arquivo .moc3 encontrado! Verifique o que foi baixado:"
+            ls -la modelo/
             exit 1
           fi
+          echo "Convertendo arquivo: $MOC_FILE"
           /tmp/mint/target/release/mint-cli export "$MOC_FILE" "saida/avatar" --inp --inx
 
       - name: Salvar resultado para download
