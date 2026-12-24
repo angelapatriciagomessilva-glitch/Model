@@ -29,12 +29,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libudev-dev pkg-config libx11-dev libxi-dev libgl1-mesa-dev
 
-      - name: Baixar e compilar MINT CLI
+      - name: Baixar codigo do MINT
+        uses: actions/checkout@v4
+        with:
+          repository: InsanityLabs/MINT_Moc3_INochi_Translator
+          path: mint_src
+
+      - name: Compilar MINT CLI
         run: |
-          USER_NAME="InsanityLabs"
-          REPO_NAME="MINT_Moc3_INochi_Translator"
-          git clone "https://github.com" /tmp/mint
-          cd /tmp/mint
+          cd mint_src
           cargo build --release --bin mint-cli
 
       - name: Converter para INP e INX
@@ -47,7 +50,7 @@ jobs:
             exit 1
           fi
           echo "Convertendo arquivo: $MOC_FILE"
-          /tmp/mint/target/release/mint-cli export "$MOC_FILE" "saida/avatar" --inp --inx
+          ./mint_src/target/release/mint-cli export "$MOC_FILE" "saida/avatar" --inp --inx
 
       - name: Salvar resultado para download
         uses: actions/upload-artifact@v4
