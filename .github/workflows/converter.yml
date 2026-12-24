@@ -50,7 +50,7 @@ jobs:
           fi
           ./mint_src/target/release/mint-cli export "$MOC_FILE" "saida/avatar" --inp --inx
 
-      - name: Corrigir Olhos e Boca Automaticamente
+      - name: Corrigir Olhos e Diagnosticar Boca Sobrancelha Orelha
         run: |
           python3 - << 'EOF'
           import struct, json
@@ -61,11 +61,9 @@ jobs:
               data = json.loads(f.read(json_len).decode("utf-8"))
               resto_binario = f.read()
 
-          # 1. Recortar todas as camadas da Iris e Pupila dentro da Esclera
+          # 1. Manter correcao dos olhos que deu certo
           partes_iris_esq = {1022, 1023, 1024, 1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033, 1034}
           partes_iris_dir = {1139, 1140, 1141, 1142, 1143, 1144, 1145, 1146, 1147, 1148, 1149, 1150, 1151}
-          
-          # Palpebras e cilios devem ficar na frente da iris
           frente_olho = {1015, 1016, 1017, 1018, 1127, 1039, 1040, 1041, 1042, 1043,
                          1130, 1131, 1132, 1133, 1134, 1155, 1156, 1157, 1158, 1159}
 
@@ -81,20 +79,26 @@ jobs:
                       mascaras.append({"source": 1152, "mode": "Mask"})
               elif uid in frente_olho:
                   no["zsort"] = no.get("zsort", 0.0) - 5.0
-
               for filho in no.get("children", []):
                   percorrer_nos(filho)
 
           percorrer_nos(data["nodes"])
 
-          # 2. Diagnosticar bindings atuais da boca (Parametro 5003: Mouth)
-          nos_boca = {1046, 1047, 1048, 1049, 1050, 1051, 1052, 1053, 1054, 1055, 1056, 1208}
+          # 2. Inspecionar parametros de Boca, Sobrancelha e Orelha
+          alvos = {5003, 5019, 5020, 5021, 5022, 5023, 5025, 5031, 5033}
           for p in data.get("param", []):
-              if p.get("uuid") == 5003:
-                  print("Eixos do parametro Mouth (5003):", p.get("axis_points"))
+              if p.get("uuid") in alvos:
+                  print(f"\nPARAM {p.get('uuid')} ({p.get('name')}): axis={p.get('axis_points')}")
                   for b in p.get("bindings", []):
-                      if b.get("node") in nos_boca:
-                          print(f"Binding boca -> Node {b.get('node')} | Param: {b.get('param_name')} | Values: {b.get('values')}")
+                      print(f"  -> Node {b.get('node')} | Prop: {b.get('param_name')} | Vals: {b.get('values')}")
+
+          # 3. Inspecionar fisica das orelhas (UUIDs 22600 a 22905)
+          def ver_fisica(no):
+              if no.get("uuid", 0) >= 22600 and no.get("uuid", 0) <= 22905:
+                  print(f"FISICA {no.get('uuid')} ({no.get('name')}): param={no.get('param')} | gravity={no.get('gravity')} | length={no.get('length')}")
+              for filho in no.get("children", []):
+                  ver_fisica(filho)
+          ver_fisica(data["nodes"])
 
           novo_json = json.dumps(data).encode("utf-8")
           with open("saida/avatar_corrigido.inp", "wb") as f:
@@ -102,7 +106,6 @@ jobs:
               f.write(struct.pack(">I", len(novo_json)))
               f.write(novo_json)
               f.write(resto_binario)
-          print("Arquivo avatar_corrigido.inp gerado com sucesso!")
           EOF
 
       - name: Salvar resultado para download
