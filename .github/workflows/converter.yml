@@ -50,10 +50,10 @@ jobs:
           fi
           ./mint_src/target/release/mint-cli export "$MOC_FILE" "saida/avatar" --inp --inx
 
-      - name: Corrigir Olhos e Diagnosticar Boca Sobrancelha Orelha
+      - name: Aplicar Todas as Correcoes (Olhos, Boca, Sobrancelhas e Orelhas)
         run: |
           python3 - << 'EOF'
-          import struct, json
+          import struct, json, copy
 
           with open("saida/avatar.inp", "rb") as f:
               magic = f.read(8)
@@ -61,7 +61,7 @@ jobs:
               data = json.loads(f.read(json_len).decode("utf-8"))
               resto_binario = f.read()
 
-          # 1. Manter correcao dos olhos que deu certo
+          # 1. CORRIGIR OLHOS (Mascara da esclera + cilios/palpebras na frente)
           partes_iris_esq = {1022, 1023, 1024, 1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033, 1034}
           partes_iris_dir = {1139, 1140, 1141, 1142, 1143, 1144, 1145, 1146, 1147, 1148, 1149, 1150, 1151}
           frente_olho = {1015, 1016, 1017, 1018, 1127, 1039, 1040, 1041, 1042, 1043,
@@ -79,26 +79,77 @@ jobs:
                       mascaras.append({"source": 1152, "mode": "Mask"})
               elif uid in frente_olho:
                   no["zsort"] = no.get("zsort", 0.0) - 5.0
+
+              # 2. ATIVAR BALANCO DAS ORELHAS E FISICA SECUNDARIA
+              if no.get("type") == "SimplePhysics":
+                  # Aumenta resposta do pendulo para o balanco aparecer bem
+                  if no.get("gravity", 0) == 0:
+                      no["gravity"] = 1.0
+                  no["damping"] = min(no.get("damping", 0.5), 0.35)
+                  no["frequency"] = max(no.get("frequency", 1.5), 2.2)
+
               for filho in no.get("children", []):
                   percorrer_nos(filho)
 
           percorrer_nos(data["nodes"])
 
-          # 2. Inspecionar parametros de Boca, Sobrancelha e Orelha
-          alvos = {5003, 5019, 5020, 5021, 5022, 5023, 5025, 5031, 5033}
+          # 3. ESCONDER LINHA DA BOCA FECHADA QUANDO A BOCA ABRE (Param 5003: Mouth)
+          # 1053 = liptop, 1054 = liplow (linhas dos labios fechados)
+          nos_linha_fechada = {1053, 1054}
           for p in data.get("param", []):
-              if p.get("uuid") in alvos:
-                  print(f"\nPARAM {p.get('uuid')} ({p.get('name')}): axis={p.get('axis_points')}")
-                  for b in p.get("bindings", []):
-                      print(f"  -> Node {b.get('node')} | Prop: {b.get('param_name')} | Vals: {b.get('values')}")
+              if p.get("uuid") == 5003:
+                  bindings = p.setdefault("bindings", [])
+                  bindings[:] = [b for b in bindings if not (b.get("node") in nos_linha_fechada and b.get("param_name") == "opacity")]
+                  
+                  eixo_x = p.get("axis_points", [[0.0], [0.0]])[0]
+                  eixo_y = p.get("axis_points", [[0.0], [0.0]])[1]
+                  nx, ny = len(eixo_x), len(eixo_y)
 
-          # 3. Inspecionar fisica das orelhas (UUIDs 22600 a 22905)
-          def ver_fisica(no):
-              if no.get("uuid", 0) >= 22600 and no.get("uuid", 0) <= 22905:
-                  print(f"FISICA {no.get('uuid')} ({no.get('name')}): param={no.get('param')} | gravity={no.get('gravity')} | length={no.get('length')}")
-              for filho in no.get("children", []):
-                  ver_fisica(filho)
-          ver_fisica(data["nodes"])
+                  # Matriz 2D [nx][ny]: opacidade 1.0 apenas na primeira linha (y == 0), 0.0 quando abre (y > 0)
+                  valores_opacidade = [[1.0 if y == 0 else 0.0 for y in range(ny)] for x in range(nx)]
+                  is_set_matriz = [[True for y in range(ny)] for x in range(nx)]
+
+                  for node_id in nos_linha_fechada:
+                      bindings.append({
+                          "node": node_id,
+                          "param_name": "opacity",
+                          "values": valores_opacidade,
+                          "isSet": is_set_matriz,
+                          "interpolate_mode": "Nearest"
+                      })
+
+          # 4. COMPATIBILIDADE DE SOBRANCELHAS E PARAMETROS PADRAO INOCHI2D
+          mapeamento_padrao = {
+              5022: "Brow:: Left:: Y",
+              5020: "Brow:: Right:: Y",
+              5021: "Brow:: Left:: Form",
+              5019: "Brow:: Right:: Form",
+              5007: "Eye:: Left:: Open",
+              5015: "Eye:: Right:: Open",
+              5039: "Head:: Yaw",
+              5040: "Head:: Pitch",
+              5041: "Head:: Roll",
+              5042: "Body:: Yaw",
+              5043: "Body:: Pitch",
+              5044: "Body:: Roll"
+          }
+          nomes_existentes = {p.get("name") for p in data.get("param", [])}
+          novos_params = []
+          proximo_uuid = 9000
+
+          for p in data.get("param", []):
+              uid = p.get("uuid")
+              if uid in mapeamento_padrao:
+                  nome_padrao = mapeamento_padrao[uid]
+                  if nome_padrao not in nomes_existentes:
+                      copia = copy.deepcopy(p)
+                      copia["uuid"] = proximo_uuid
+                      copia["name"] = nome_padrao
+                      proximo_uuid += 1
+                      novos_params.append(copia)
+                      nomes_existentes.add(nome_padrao)
+
+          data["param"].extend(novos_params)
 
           novo_json = json.dumps(data).encode("utf-8")
           with open("saida/avatar_corrigido.inp", "wb") as f:
@@ -106,6 +157,7 @@ jobs:
               f.write(struct.pack(">I", len(novo_json)))
               f.write(novo_json)
               f.write(resto_binario)
+          print(f"Sucesso! {len(novos_params)} parametros padrao adicionados e boca/olhos/orelhas ajustados.")
           EOF
 
       - name: Salvar resultado para download
