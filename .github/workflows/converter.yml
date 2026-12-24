@@ -50,7 +50,7 @@ jobs:
           fi
           ./mint_src/target/release/mint-cli export "$MOC_FILE" "saida/avatar" --inp --inx
 
-      - name: Inspecionar e Corrigir Rigging (Python)
+      - name: Corrigir Olhos e Boca Automaticamente
         run: |
           python3 - << 'EOF'
           import struct, json
@@ -61,56 +61,40 @@ jobs:
               data = json.loads(f.read(json_len).decode("utf-8"))
               resto_binario = f.read()
 
-          print("=== LISTA DE CAMADAS (NOS) ===")
-          def listar(no):
-              print(f"UUID: {no.get('uuid')} | Nome: {no.get('name')} | Tipo: {no.get('type')}")
-              for filho in no.get("children", []):
-                  listar(filho)
-          listar(data["nodes"])
+          # 1. Recortar todas as camadas da Iris e Pupila dentro da Esclera
+          partes_iris_esq = {1022, 1023, 1024, 1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033, 1034}
+          partes_iris_dir = {1139, 1140, 1141, 1142, 1143, 1144, 1145, 1146, 1147, 1148, 1149, 1150, 1151}
+          
+          # Palpebras e cilios devem ficar na frente da iris
+          frente_olho = {1015, 1016, 1017, 1018, 1127, 1039, 1040, 1041, 1042, 1043,
+                         1130, 1131, 1132, 1133, 1134, 1155, 1156, 1157, 1158, 1159}
 
-          print("\n=== LISTA DE PARAMETROS ===")
-          for p in data.get("param", []):
-              print(f"UUID: {p.get('uuid')} | Nome: {p.get('name')}")
-
-          # --- AREA DE CORRECAO AUTOMATICA ---
-          # Depois que voce ver os UUIDs no log acima, preencha os numeros aqui:
-          UUID_PUPILA_ESQ = 0
-          UUID_OLHO_BRANCO_ESQ = 0
-          UUID_PUPILA_DIR = 0
-          UUID_OLHO_BRANCO_DIR = 0
-          UUID_LINHA_BOCA_FECHADA = 0
-          UUID_PARAM_BOCA_ABRIR = 0
-
-          def aplicar_mascara(no, uuid_alvo, uuid_mascara):
-              if no.get("uuid") == uuid_alvo and uuid_mascara != 0:
+          def percorrer_nos(no):
+              uid = no.get("uuid")
+              if uid in partes_iris_esq:
                   mascaras = no.setdefault("masks", [])
-                  if not any(m.get("source") == uuid_mascara for m in mascaras):
-                      mascaras.append({"source": uuid_mascara, "mode": "Mask"})
-                      print(f"Mascara aplicada no no {uuid_alvo}!")
+                  if not any(m.get("source") == 1037 for m in mascaras):
+                      mascaras.append({"source": 1037, "mode": "Mask"})
+              elif uid in partes_iris_dir:
+                  mascaras = no.setdefault("masks", [])
+                  if not any(m.get("source") == 1152 for m in mascaras):
+                      mascaras.append({"source": 1152, "mode": "Mask"})
+              elif uid in frente_olho:
+                  no["zsort"] = no.get("zsort", 0.0) - 5.0
+
               for filho in no.get("children", []):
-                  aplicar_mascara(filho, uuid_alvo, uuid_mascara)
+                  percorrer_nos(filho)
 
-          aplicar_mascara(data["nodes"], UUID_PUPILA_ESQ, UUID_OLHO_BRANCO_ESQ)
-          aplicar_mascara(data["nodes"], UUID_PUPILA_DIR, UUID_OLHO_BRANCO_DIR)
+          percorrer_nos(data["nodes"])
 
-          if UUID_LINHA_BOCA_FECHADA != 0 and UUID_PARAM_BOCA_ABRIR != 0:
-              for p in data.get("param", []):
-                  if p.get("uuid") == UUID_PARAM_BOCA_ABRIR:
-                      bindings = p.setdefault("bindings", [])
-                      # Remove binding antigo de opacidade dessa camada se existir
-                      bindings[:] = [b for b in bindings if not (b.get("node") == UUID_LINHA_BOCA_FECHADA and b.get("param_name") == "opacity")]
-                      # Cria curva de opacidade: 1.0 fechada, 0.0 quando abre
-                      num_pontos = len(p.get("axis_points", [[]])[0])
-                      valores = [[1.0 if i == 0 else 0.0 for i in range(num_pontos)]]
-                      is_set = [[True for _ in range(num_pontos)]]
-                      bindings.append({
-                          "node": UUID_LINHA_BOCA_FECHADA,
-                          "param_name": "opacity",
-                          "values": valores,
-                          "isSet": is_set,
-                          "interpolate_mode": "Linear"
-                      })
-                      print("Opacidade da boca fechada corrigida!")
+          # 2. Diagnosticar bindings atuais da boca (Parametro 5003: Mouth)
+          nos_boca = {1046, 1047, 1048, 1049, 1050, 1051, 1052, 1053, 1054, 1055, 1056, 1208}
+          for p in data.get("param", []):
+              if p.get("uuid") == 5003:
+                  print("Eixos do parametro Mouth (5003):", p.get("axis_points"))
+                  for b in p.get("bindings", []):
+                      if b.get("node") in nos_boca:
+                          print(f"Binding boca -> Node {b.get('node')} | Param: {b.get('param_name')} | Values: {b.get('values')}")
 
           novo_json = json.dumps(data).encode("utf-8")
           with open("saida/avatar_corrigido.inp", "wb") as f:
@@ -118,6 +102,7 @@ jobs:
               f.write(struct.pack(">I", len(novo_json)))
               f.write(novo_json)
               f.write(resto_binario)
+          print("Arquivo avatar_corrigido.inp gerado com sucesso!")
           EOF
 
       - name: Salvar resultado para download
