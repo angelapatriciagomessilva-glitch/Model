@@ -1,4 +1,4 @@
-name: Converter e Corrigir MOC3 para INP
+name: Converter e Inspecionar Novo MOC3
 
 on:
   push:
@@ -9,11 +9,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Baixar modelo do Google Drive
+      - name: Baixar novo modelo do Google Drive
         run: |
           pip install --upgrade gdown
           mkdir -p modelo
-          gdown "1dVNXNkcJqH1dQBzMybL5lu8anqK-OnJd" -O arquivo_baixado
+          gdown "1AnF9fhj9I3RPMxwONoX8XuCXayM15GbY" -O arquivo_baixado
           if unzip -t arquivo_baixado >/dev/null 2>&1; then
             unzip -q arquivo_baixado -d modelo/
             rm arquivo_baixado
@@ -45,123 +45,38 @@ jobs:
           mkdir -p saida
           MOC_FILE=$(find modelo -iname "*.moc3" | head -n 1)
           if [ -z "$MOC_FILE" ]; then
-            echo "Erro: Nenhum arquivo .moc3 encontrado!"
+            echo "Erro: Nenhum arquivo .moc3 encontrado! Verifique o que foi baixado:"
+            ls -la modelo/
             exit 1
           fi
-          ./mint_src/target/release/mint-cli export "$MOC_FILE" "saida/avatar" --inp --inx
+          echo "Convertendo arquivo: $MOC_FILE"
+          ./mint_src/target/release/mint-cli export "$MOC_FILE" "saida/avatar_novo" --inp --inx
 
-      - name: Aplicar Todas as Correcoes (Olhos, Boca, Sobrancelhas e Orelhas)
+      - name: Listar Camadas e Parametros do Novo Modelo
         run: |
           python3 - << 'EOF'
-          import struct, json, copy
+          import struct, json
 
-          with open("saida/avatar.inp", "rb") as f:
-              magic = f.read(8)
+          with open("saida/avatar_novo.inp", "rb") as f:
+              f.read(8)
               json_len = struct.unpack(">I", f.read(4))[0]
               data = json.loads(f.read(json_len).decode("utf-8"))
-              resto_binario = f.read()
 
-          # 1. CORRIGIR OLHOS (Mascara da esclera + cilios/palpebras na frente)
-          partes_iris_esq = {1022, 1023, 1024, 1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033, 1034}
-          partes_iris_dir = {1139, 1140, 1141, 1142, 1143, 1144, 1145, 1146, 1147, 1148, 1149, 1150, 1151}
-          frente_olho = {1015, 1016, 1017, 1018, 1127, 1039, 1040, 1041, 1042, 1043,
-                         1130, 1131, 1132, 1133, 1134, 1155, 1156, 1157, 1158, 1159}
-
-          def percorrer_nos(no):
-              uid = no.get("uuid")
-              if uid in partes_iris_esq:
-                  mascaras = no.setdefault("masks", [])
-                  if not any(m.get("source") == 1037 for m in mascaras):
-                      mascaras.append({"source": 1037, "mode": "Mask"})
-              elif uid in partes_iris_dir:
-                  mascaras = no.setdefault("masks", [])
-                  if not any(m.get("source") == 1152 for m in mascaras):
-                      mascaras.append({"source": 1152, "mode": "Mask"})
-              elif uid in frente_olho:
-                  no["zsort"] = no.get("zsort", 0.0) - 5.0
-
-              # 2. ATIVAR BALANCO DAS ORELHAS E FISICA SECUNDARIA
-              if no.get("type") == "SimplePhysics":
-                  # Aumenta resposta do pendulo para o balanco aparecer bem
-                  if no.get("gravity", 0) == 0:
-                      no["gravity"] = 1.0
-                  no["damping"] = min(no.get("damping", 0.5), 0.35)
-                  no["frequency"] = max(no.get("frequency", 1.5), 2.2)
-
+          print("=== LISTA DE CAMADAS (NOS) ===")
+          def listar(no):
+              if no.get("type") != "SimplePhysics":
+                  print(f"UUID: {no.get('uuid')} | Nome: {no.get('name')} | Tipo: {no.get('type')}")
               for filho in no.get("children", []):
-                  percorrer_nos(filho)
+                  listar(filho)
+          listar(data["nodes"])
 
-          percorrer_nos(data["nodes"])
-
-          # 3. ESCONDER LINHA DA BOCA FECHADA QUANDO A BOCA ABRE (Param 5003: Mouth)
-          # 1053 = liptop, 1054 = liplow (linhas dos labios fechados)
-          nos_linha_fechada = {1053, 1054}
+          print("\n=== LISTA DE PARAMETROS ===")
           for p in data.get("param", []):
-              if p.get("uuid") == 5003:
-                  bindings = p.setdefault("bindings", [])
-                  bindings[:] = [b for b in bindings if not (b.get("node") in nos_linha_fechada and b.get("param_name") == "opacity")]
-                  
-                  eixo_x = p.get("axis_points", [[0.0], [0.0]])[0]
-                  eixo_y = p.get("axis_points", [[0.0], [0.0]])[1]
-                  nx, ny = len(eixo_x), len(eixo_y)
-
-                  # Matriz 2D [nx][ny]: opacidade 1.0 apenas na primeira linha (y == 0), 0.0 quando abre (y > 0)
-                  valores_opacidade = [[1.0 if y == 0 else 0.0 for y in range(ny)] for x in range(nx)]
-                  is_set_matriz = [[True for y in range(ny)] for x in range(nx)]
-
-                  for node_id in nos_linha_fechada:
-                      bindings.append({
-                          "node": node_id,
-                          "param_name": "opacity",
-                          "values": valores_opacidade,
-                          "isSet": is_set_matriz,
-                          "interpolate_mode": "Nearest"
-                      })
-
-          # 4. COMPATIBILIDADE DE SOBRANCELHAS E PARAMETROS PADRAO INOCHI2D
-          mapeamento_padrao = {
-              5022: "Brow:: Left:: Y",
-              5020: "Brow:: Right:: Y",
-              5021: "Brow:: Left:: Form",
-              5019: "Brow:: Right:: Form",
-              5007: "Eye:: Left:: Open",
-              5015: "Eye:: Right:: Open",
-              5039: "Head:: Yaw",
-              5040: "Head:: Pitch",
-              5041: "Head:: Roll",
-              5042: "Body:: Yaw",
-              5043: "Body:: Pitch",
-              5044: "Body:: Roll"
-          }
-          nomes_existentes = {p.get("name") for p in data.get("param", [])}
-          novos_params = []
-          proximo_uuid = 9000
-
-          for p in data.get("param", []):
-              uid = p.get("uuid")
-              if uid in mapeamento_padrao:
-                  nome_padrao = mapeamento_padrao[uid]
-                  if nome_padrao not in nomes_existentes:
-                      copia = copy.deepcopy(p)
-                      copia["uuid"] = proximo_uuid
-                      copia["name"] = nome_padrao
-                      proximo_uuid += 1
-                      novos_params.append(copia)
-                      nomes_existentes.add(nome_padrao)
-
-          data["param"].extend(novos_params)
-
-          novo_json = json.dumps(data).encode("utf-8")
-          with open("saida/avatar_corrigido.inp", "wb") as f:
-              f.write(magic)
-              f.write(struct.pack(">I", len(novo_json)))
-              f.write(novo_json)
-              f.write(resto_binario)
-          print(f"Sucesso! {len(novos_params)} parametros padrao adicionados e boca/olhos/orelhas ajustados.")
+              print(f"UUID: {p.get('uuid')} | Nome: {p.get('name')} | Eixos: {len(p.get('axis_points', []))}")
           EOF
 
       - name: Salvar resultado para download
         uses: actions/upload-artifact@v4
         with:
-          name: modelo-inochi2d
+          name: modelo-inochi2d-novo
           path: saida/
