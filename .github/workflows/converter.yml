@@ -1,4 +1,4 @@
-name: Inspecionar Parametros do Modelo Tubarao
+name: Converter e Corrigir Modelo Tubarao Final
 
 on:
   push:
@@ -50,34 +50,180 @@ jobs:
           fi
           ./mint_src/target/release/mint-cli export "$MOC_FILE" "saida/avatar" --inp --inx
 
-      - name: Listar Nomes Reais dos Parametros e Olhos
+      - name: Corrigir Cabeca Corpo Boca Olhos e Cauda
         run: |
           python3 - << 'EOF'
-          import struct, json, glob
-
-          nomes_cdi = {}
-          for c_file in glob.glob("modelo/**/*.cdi3.json", recursive=True):
-              with open(c_file, "r", encoding="utf-8") as f:
-                  for p in json.load(f).get("Parameters", []):
-                      nomes_cdi[p.get("Id")] = p.get("Name", "")
+          import struct, json, copy
 
           with open("saida/avatar.inp", "rb") as f:
-              f.read(8)
+              magic = f.read(8)
               json_len = struct.unpack(">I", f.read(4))[0]
               data = json.loads(f.read(json_len).decode("utf-8"))
+              resto_binario = f.read()
 
-          print("=== PARAMETROS REAIS DO MODELO ===")
-          for p in data.get("param", []):
-              pid = p.get("name", "")
-              print(f"UUID: {p.get('uuid')} | ID: {pid} | NomeLive2D: {nomes_cdi.get(pid, 'N/A')} | Eixos: {len(p.get('axis_points', []))}")
+          # Funcao para transformar parametro 2D em 1D quando o rastreador envia 1 valor (ex: boca e piscar)
+          def converter_para_1d(param_orig, novo_uuid, novo_nome, usar_eixo_y=False):
+              eixos = param_orig.get("axis_points", [[0.0, 1.0]])
+              p1d = copy.deepcopy(param_orig)
+              p1d["uuid"] = novo_uuid
+              p1d["name"] = novo_nome
+              if len(eixos) >= 2:
+                  eixo_escolhido = eixos[1] if usar_eixo_y else eixos[0]
+                  p1d["axis_points"] = [eixo_escolhido]
+                  p1d["min"] = [eixo_escolhido[0]]
+                  p1d["max"] = [eixo_escolhido[-1]]
+                  p1d["defaults"] = [param_orig.get("defaults", [0.0, 0.0])[1 if usar_eixo_y else 0]]
+                  for b in p1d.get("bindings", []):
+                      vals = b.get("values", [])
+                      iset = b.get("isSet", [])
+                      if vals and isinstance(vals[0], list):
+                          if usar_eixo_y:
+                              # Pega a coluna do meio de X variando Y
+                              mid_x = len(vals) // 2
+                              b["values"] = [vals[mid_x]]
+                              b["isSet"] = [iset[mid_x]] if iset else [[True]*len(vals[mid_x])]
+                          else:
+                              # Pega a linha do meio de Y variando X
+                              mid_y = len(vals[0]) // 2
+                              b["values"] = [[vals[x][mid_y] for x in range(len(vals))]]
+                              b["isSet"] = [[iset[x][mid_y] for x in range(len(vals))]] if iset else [[True]*len(vals)]
+              return p1d
 
-          print("\n=== PARTES DO ROSTO E CAUDA ===")
-          def listar_rosto(no):
-              nome = no.get("name", "")
-              nl = nome.lower()
-              if any(k in nl for k in ["olho", "esclera", "iris", "pupila", "cilios", "palpebra", "boca", "mouth", "lip", "cauda", "rabo"]):
-                  print(f"UUID: {no.get('uuid')} | Nome: {nome} | Tipo: {no.get('type')}")
+          params_por_uuid = {p.get("uuid"): p for p in data.get("param", [])}
+          novos_params = []
+          uid_counter = 9900
+
+          # 1. UNIFICAR CABECA (5000+5028 = Yaw, 5001+5029 = Pitch, 5002+5030 = Roll)
+          for nome_padrao, lista_uuids, eixo_y in [
+              ("Head:: Yaw", [5000, 5028], False),
+              ("Head:: Pitch", [5001, 5029], False),
+              ("Head:: Roll", [5002, 5030], False),
+              ("Body:: Yaw", [5031], False),
+              ("Body:: Pitch", [5032], False),
+              ("Body:: Roll", [5033], False),
+              ("Brow:: Left:: Y", [5027], False),
+              ("Brow:: Right:: Y", [5025], False),
+          ]:
+              base = None
+              for u in lista_uuids:
+                  if u in params_por_uuid:
+                      parte = converter_para_1d(params_por_uuid[u], uid_counter, nome_padrao, eixo_y)
+                      if base is None:
+                          base = parte
+                          uid_counter += 1
+                      else:
+                          base["bindings"].extend(parte.get("bindings", []))
+              if base:
+                  novos_params.append(base)
+
+          # 2. BOCA (UUID 5006: Mouth -> Eixo Y abre a boca)
+          if 5006 in params_por_uuid:
+              boca_open = converter_para_1d(params_por_uuid[5006], uid_counter, "Mouth:: Open", usar_eixo_y=True)
+              uid_counter += 1
+              novos_params.append(boca_open)
+              if 5008 in params_por_uuid:
+                  boca_shape = converter_para_1d(params_por_uuid[5008], uid_counter, "Mouth:: Shape", usar_eixo_y=False)
+                  uid_counter += 1
+                  novos_params.append(boca_shape)
+
+          # 3. OLHOS PISCAR (UUID 5012 = EyeL Open, UUID 5020 = EyeR Open)
+          if 5012 in params_por_uuid:
+              novos_params.append(converter_para_1d(params_por_uuid[5012], uid_counter, "Eye:: Left:: Open", usar_eixo_y=False))
+              uid_counter += 1
+          if 5020 in params_por_uuid:
+              novos_params.append(converter_para_1d(params_por_uuid[5020], uid_counter, "Eye:: Right:: Open", usar_eixo_y=False))
+              uid_counter += 1
+
+          # Remove parametros antigos com mesmo nome para evitar conflito
+          nomes_novos = {p["name"] for p in novos_params}
+          data["param"] = [p for p in data.get("param", []) if p.get("name") not in nomes_novos] + novos_params
+
+          # 4. CORRIGIR MASCARA DOS OLHOS PELA POSICAO X REAL NA TELA (ESQUERDO vs DIREITO)
+          escleras = []
+          iris_partes = []
+          frente_olhos = []
+          linhas_boca = []
+
+          def centro_x(no):
+              verts = no.get("mesh", {}).get("verts", [])
+              if not verts:
+                  return 0.0
+              xs = verts[0::2]
+              return sum(xs) / len(xs) if xs else 0.0
+
+          def mapear_partes(no):
+              uid = no.get("uuid")
+              nome = no.get("name", "").lower()
+              tipo = no.get("type", "")
+              if tipo == "Part":
+                  if "esclera" in nome and "mask" not in nome and "sombra" not in nome:
+                      escleras.append((uid, centro_x(no), nome))
+                  elif any(k in nome for k in ["iris", "pupila", "luzolho", "brilho"]) and "mask" not in nome:
+                      iris_partes.append((uid, centro_x(no), nome))
+                  elif any(k in nome for k in ["cilios", "palpebra"]):
+                      frente_olhos.append(uid)
+                  if any(k in nome for k in ["liptop", "liplow", "bocafechada", "linhaboca"]):
+                      linhas_boca.append(uid)
+
+              # 5. ATIVAR BALANCO DA CAUDA DE TUBARAO E FISICA
+              if tipo == "SimplePhysics":
+                  no["gravity"] = 1.2
+                  no["damping"] = 0.25
+                  no["frequency"] = 2.4
+
               for filho in no.get("children", []):
-                  listar_rosto(filho)
-          listar_rosto(data["nodes"])
+                  mapear_partes(filho)
+
+          mapear_partes(data["nodes"])
+          print("Escleras detectadas (UUID, X, Nome):", escleras)
+
+          # Liga cada parte da iris a esclera mais proxima horizontalmente
+          mapa_mascara_iris = {}
+          if escleras:
+              for uid, cx, _ in iris_partes:
+                  esclera_mais_proxima = min(escleras, key=lambda e: abs(e[1] - cx))[0]
+                  mapa_mascara_iris[uid] = esclera_mais_proxima
+
+          def aplicar_ajustes_visuais(no):
+              uid = no.get("uuid")
+              if uid in mapa_mascara_iris:
+                  mascaras = no.setdefault("masks", [])
+                  esc_id = mapa_mascara_iris[uid]
+                  if not any(m.get("source") == esc_id for m in mascaras):
+                      mascaras.append({"source": esc_id, "mode": "Mask"})
+              elif uid in frente_olhos:
+                  no["zsort"] = no.get("zsort", 0.0) - 5.0
+              for filho in no.get("children", []):
+                  aplicar_ajustes_visuais(filho)
+
+          aplicar_ajustes_visuais(data["nodes"])
+
+          # Esconder linha da boca fechada quando Mouth:: Open > 0
+          for p in data["param"]:
+              if p.get("name") == "Mouth:: Open" and linhas_boca:
+                  nx = len(p.get("axis_points", [[]])[0])
+                  vals = [[1.0 if i == 0 else 0.0 for i in range(nx)]]
+                  iset = [[True for _ in range(nx)]]
+                  for nid in linhas_boca:
+                      p.setdefault("bindings", []).append({
+                          "node": nid,
+                          "param_name": "opacity",
+                          "values": vals,
+                          "isSet": iset,
+                          "interpolate_mode": "Nearest"
+                      })
+
+          novo_json = json.dumps(data).encode("utf-8")
+          with open("saida/avatar_tubarao_corrigido.inp", "wb") as f:
+              f.write(magic)
+              f.write(struct.pack(">I", len(novo_json)))
+              f.write(novo_json)
+              f.write(resto_binario)
+          print("Concluido! Arquivo avatar_tubarao_corrigido.inp gerado com sucesso.")
           EOF
+
+      - name: Salvar resultado para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: modelo-tubarao-corrigido
+          path: saida/
