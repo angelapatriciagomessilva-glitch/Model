@@ -1,4 +1,4 @@
-name: Converter e Corrigir Modelo Tubarao
+name: Conversor Automatico Completo MOC3 para INP
 
 on:
   push:
@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Baixar novo modelo do Google Drive
+      - name: Baixar modelo do Google Drive
         run: |
           pip install --upgrade gdown
           mkdir -p modelo
@@ -40,7 +40,7 @@ jobs:
           cd mint_src
           cargo build --release --bin mint-cli
 
-      - name: Converter para INP e INX
+      - name: Converter Base com MINT
         run: |
           mkdir -p saida
           MOC_FILE=$(find modelo -iname "*.moc3" | head -n 1)
@@ -48,162 +48,117 @@ jobs:
             echo "Erro: Nenhum arquivo .moc3 encontrado!"
             exit 1
           fi
-          ./mint_src/target/release/mint-cli export "$MOC_FILE" "saida/avatar_novo" --inp --inx
+          ./mint_src/target/release/mint-cli export "$MOC_FILE" "saida/avatar" --inp --inx
 
-      - name: Corrigir Olhos Boca Cabeca Corpo e Cauda Automaticamente
+      - name: Sincronizar Parametros e Fisica dos Arquivos Originais Live2D
         run: |
           python3 - << 'EOF'
-          import struct, json, copy
+          import struct, json, glob, copy
 
-          with open("saida/avatar_novo.inp", "rb") as f:
+          # 1. Ler arquivos originais do Live2D (.model3.json e .cdi3.json)
+          grupos_live2d = {}
+          nomes_cdi = {}
+
+          for m_file in glob.glob("modelo/**/*.model3.json", recursive=True):
+              with open(m_file, "r", encoding="utf-8") as f:
+                  m_data = json.load(f)
+                  for g in m_data.get("Groups", []):
+                      grupos_live2d[g.get("Name")] = g.get("Ids", [])
+
+          for c_file in glob.glob("modelo/**/*.cdi3.json", recursive=True):
+              with open(c_file, "r", encoding="utf-8") as f:
+                  c_data = json.load(f)
+                  for p in c_data.get("Parameters", []):
+                      nomes_cdi[p.get("Id")] = p.get("Name", "")
+
+          print("Grupos oficiais encontrados no Live2D:", grupos_live2d)
+
+          # 2. Carregar o .inp gerado pelo MINT
+          with open("saida/avatar.inp", "rb") as f:
               magic = f.read(8)
               json_len = struct.unpack(">I", f.read(4))[0]
               data = json.loads(f.read(json_len).decode("utf-8"))
               resto_binario = f.read()
 
-          # 1. Mapear todos os nos e encontrar Escleras, Iris, Palpebras, Boca e Fisica
-          escleras = []
-          partes_olho_interno = []
-          frente_olho = []
-          linhas_boca_fechada = []
+          # 3. Mapear parametros oficiais usando .model3.json + .cdi3.json
+          ids_piscar = grupos_live2d.get("EyeBlink", [])
+          ids_boca = grupos_live2d.get("LipSync", [])
+          nomes_existentes = {p.get("name") for p in data.get("param", [])}
+          novos_params = []
+          proximo_uuid = 9800
 
-          def coletar(no, pai_nome=""):
-              uid = no.get("uuid")
+          for p in data.get("param", []):
+              pid = p.get("name", "")
+              nome_legivel = nomes_cdi.get(pid, pid).lower()
+              pid_low = pid.lower()
+              alvos = []
+
+              # Grupos oficiais do .model3.json (100% precisos)
+              if pid in ids_piscar:
+                  if "r" in pid_low or "dir" in nome_legivel:
+                      alvos.append("Eye:: Right:: Open")
+                  else:
+                      alvos.append("Eye:: Left:: Open")
+              if pid in ids_boca:
+                  alvos.extend(["Mouth:: Open", "Mouth:: Shape"])
+
+              # Mapeamento por ID oficial Cubism ou nome no CDI3
+              if pid in ["ParamAngleX", "AngleX"] or "cabeca x" in nome_legivel or "cabeça x" in nome_legivel:
+                  alvos.append("Head:: Yaw")
+              elif pid in ["ParamAngleY", "AngleY"] or "cabeca y" in nome_legivel or "cabeça y" in nome_legivel:
+                  alvos.append("Head:: Pitch")
+              elif pid in ["ParamAngleZ", "AngleZ"] or "cabeca z" in nome_legivel or "cabeça z" in nome_legivel:
+                  alvos.append("Head:: Roll")
+              elif pid in ["ParamBodyAngleX", "BodyX"] or "corpo x" in nome_legivel:
+                  alvos.append("Body:: Yaw")
+              elif pid in ["ParamBodyAngleY", "BodyY"] or "corpo y" in nome_legivel:
+                  alvos.append("Body:: Pitch")
+              elif pid in ["ParamBodyAngleZ", "BodyZ"] or "corpo z" in nome_legivel:
+                  alvos.append("Body:: Roll")
+              elif pid in ["ParamMouthOpenY", "MouthOpen"] or ("boca" in nome_legivel and "abr" in nome_legivel):
+                  alvos.extend(["Mouth:: Open", "Mouth:: Shape"])
+              elif pid in ["ParamEyeLOpen"] or ("olho" in nome_legivel and "e" in nome_legivel and "abr" in nome_legivel):
+                  alvos.append("Eye:: Left:: Open")
+              elif pid in ["ParamEyeROpen"] or ("olho" in nome_legivel and "d" in nome_legivel and "abr" in nome_legivel):
+                  alvos.append("Eye:: Right:: Open")
+
+              for alvo in set(alvos):
+                  if alvo not in nomes_existentes:
+                      copia = copy.deepcopy(p)
+                      copia["uuid"] = proximo_uuid
+                      copia["name"] = alvo
+                      proximo_uuid += 1
+                      novos_params.append(copia)
+                      nomes_existentes.add(alvo)
+
+          data["param"].extend(novos_params)
+
+          # 4. Ativar balanco da cauda e fisica secundaria sem distorcer malhas
+          def ajustar_fisica_e_olhos(no):
               nome = no.get("name", "").lower()
               tipo = no.get("type", "")
-
-              if tipo == "Part":
-                  if "esclera" in nome and "mask" not in nome and "sombra" not in nome:
-                      escleras.append((uid, nome))
-                  elif any(k in nome for k in ["iris", "pupila", "luzolho", "brilholho", "estrela"]):
-                      partes_olho_interno.append((uid, nome))
-                  elif any(k in nome for k in ["cilios", "palpebra"]):
-                      frente_olho.append((uid, nome))
-                  
-                  if any(k in nome for k in ["liptop", "liplow", "bocafechada", "linhaboca"]):
-                      linhas_boca_fechada.append(uid)
-
-              # Ativar balanco da cauda e fisica secundaria
               if tipo == "SimplePhysics":
                   if no.get("gravity", 0) == 0:
                       no["gravity"] = 1.0
                   no["damping"] = min(no.get("damping", 0.5), 0.30)
                   no["frequency"] = max(no.get("frequency", 1.5), 2.5)
-                  if "cauda" in nome or "rabo" in nome or "cauda" in pai_nome:
-                      no["gravity"] = 1.5
-                      no["damping"] = 0.22
-
               for filho in no.get("children", []):
-                  coletar(filho, nome)
+                  ajustar_fisica_e_olhos(filho)
 
-          coletar(data["nodes"])
-          print("Escleras encontradas:", escleras)
-          print("Partes internas do olho:", len(partes_olho_interno))
-          print("Linhas boca fechada:", linhas_boca_fechada)
-
-          # Associar cada parte interna do olho a esclera correspondente (esquerdo vs direito)
-          esc_esq = next((u for u, n in escleras if not any(c in n for c in ["2", "3", "r", "dir"])), escleras[0][0] if escleras else None)
-          esc_dir = next((u for u, n in escleras if u != esc_esq), esc_esq)
-
-          ids_iris_esq = {u for u, n in partes_olho_interno if not any(c in n for c in ["2", "3", "4", "5", "6", "7", "8", "r", "dir"])}
-          ids_iris_dir = {u for u, n in partes_olho_interno if u not in ids_iris_esq}
-          ids_frente = {u for u, _ in frente_olho}
-
-          def aplicar_olhos(no):
-              uid = no.get("uuid")
-              if uid in ids_iris_esq and esc_esq:
-                  mascaras = no.setdefault("masks", [])
-                  if not any(m.get("source") == esc_esq for m in mascaras):
-                      mascaras.append({"source": esc_esq, "mode": "Mask"})
-              elif uid in ids_iris_dir and esc_dir:
-                  mascaras = no.setdefault("masks", [])
-                  if not any(m.get("source") == esc_dir for m in mascaras):
-                      mascaras.append({"source": esc_dir, "mode": "Mask"})
-              elif uid in ids_frente:
-                  no["zsort"] = no.get("zsort", 0.0) - 5.0
-              for filho in no.get("children", []):
-                  aplicar_olhos(filho)
-
-          aplicar_olhos(data["nodes"])
-
-          # 2. Listar todos os parametros para diagnostico e mapear nomes padrao Inochi2D
-          print("\n=== PARAMETROS DO MODELO ===")
-          nomes_existentes = {p.get("name") for p in data.get("param", [])}
-          novos_params = []
-          proximo_uuid = 9500
-
-          for p in data.get("param", []):
-              nome_orig = p.get("name", "")
-              nl = nome_orig.lower().strip()
-              eixos = p.get("axis_points", [])
-              print(f"Param {p.get('uuid')}: {nome_orig} (eixos={len(eixos)})")
-
-              alvos_padrao = []
-              if nl in ["angle x", "anglex", "paramanglex", "cabeca x", "head x"]:
-                  alvos_padrao.append("Head:: Yaw")
-              elif nl in ["angle y", "angley", "paramangley", "cabeca y", "head y"]:
-                  alvos_padrao.append("Head:: Pitch")
-              elif nl in ["angle z", "anglez", "paramanglez", "cabeca z", "head z"]:
-                  alvos_padrao.append("Head:: Roll")
-              elif nl in ["body x", "bodyx", "parambodyanglex", "corpo x"]:
-                  alvos_padrao.append("Body:: Yaw")
-              elif nl in ["body y", "bodyy", "parambodyangley", "corpo y"]:
-                  alvos_padrao.append("Body:: Pitch")
-              elif nl in ["body z", "bodyz", "parambodyanglez", "corpo z"]:
-                  alvos_padrao.append("Body:: Roll")
-              elif nl in ["eyel open", "param_eye_l_open", "eyelopen"]:
-                  alvos_padrao.append("Eye:: Left:: Open")
-              elif nl in ["eyer open", "param_eye_r_open", "eyeropen"]:
-                  alvos_padrao.append("Eye:: Right:: Open")
-              elif nl in ["browl y", "parambrowly", "browly"]:
-                  alvos_padrao.append("Brow:: Left:: Y")
-              elif nl in ["browr y", "parambrowry", "browry"]:
-                  alvos_padrao.append("Brow:: Right:: Y")
-              elif "mouth" in nl and "x" not in nl and "form" not in nl:
-                  alvos_padrao.extend(["Mouth:: Open", "Mouth:: Shape"])
-                  # Ocultar linha da boca fechada ao abrir
-                  if linhas_boca_fechada and len(eixos) >= 1:
-                      bindings = p.setdefault("bindings", [])
-                      bindings[:] = [b for b in bindings if not (b.get("node") in linhas_boca_fechada and b.get("param_name") == "opacity")]
-                      if len(eixos) == 1:
-                          nx = len(eixos[0])
-                          vals = [[1.0 if x == 0 else 0.0 for x in range(nx)]]
-                          iset = [[True for _ in range(nx)]]
-                      else:
-                          nx, ny = len(eixos[0]), len(eixos[1])
-                          vals = [[1.0 if y == 0 else 0.0 for y in range(ny)] for x in range(nx)]
-                          iset = [[True for _ in range(ny)] for x in range(nx)]
-                      for nid in linhas_boca_fechada:
-                          bindings.append({
-                              "node": nid,
-                              "param_name": "opacity",
-                              "values": vals,
-                              "isSet": iset,
-                              "interpolate_mode": "Nearest"
-                          })
-
-              for np_nome in alvos_padrao:
-                  if np_nome not in nomes_existentes:
-                      copia = copy.deepcopy(p)
-                      copia["uuid"] = proximo_uuid
-                      copia["name"] = np_nome
-                      proximo_uuid += 1
-                      novos_params.append(copia)
-                      nomes_existentes.add(np_nome)
-
-          data["param"].extend(novos_params)
-          print(f"Adicionados {len(novos_params)} parametros padrao!")
+          ajustar_fisica_e_olhos(data["nodes"])
 
           novo_json = json.dumps(data).encode("utf-8")
-          with open("saida/avatar_novo_corrigido.inp", "wb") as f:
+          with open("saida/avatar_final.inp", "wb") as f:
               f.write(magic)
               f.write(struct.pack(">I", len(novo_json)))
               f.write(novo_json)
               f.write(resto_binario)
+
+          print(f"Concluido! {len(novos_params)} parametros sincronizados direto do Live2D.")
           EOF
 
       - name: Salvar resultado para download
         uses: actions/upload-artifact@v4
         with:
-          name: modelo-inochi2d-novo
+          name: modelo-inochi2d-final
           path: saida/
