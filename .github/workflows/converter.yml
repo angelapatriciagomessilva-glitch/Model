@@ -1,4 +1,4 @@
-name: Conversor Automatico Completo MOC3 para INP
+name: Inspecionar Parametros do Modelo Tubarao
 
 on:
   push:
@@ -50,115 +50,34 @@ jobs:
           fi
           ./mint_src/target/release/mint-cli export "$MOC_FILE" "saida/avatar" --inp --inx
 
-      - name: Sincronizar Parametros e Fisica dos Arquivos Originais Live2D
+      - name: Listar Nomes Reais dos Parametros e Olhos
         run: |
           python3 - << 'EOF'
-          import struct, json, glob, copy
+          import struct, json, glob
 
-          # 1. Ler arquivos originais do Live2D (.model3.json e .cdi3.json)
-          grupos_live2d = {}
           nomes_cdi = {}
-
-          for m_file in glob.glob("modelo/**/*.model3.json", recursive=True):
-              with open(m_file, "r", encoding="utf-8") as f:
-                  m_data = json.load(f)
-                  for g in m_data.get("Groups", []):
-                      grupos_live2d[g.get("Name")] = g.get("Ids", [])
-
           for c_file in glob.glob("modelo/**/*.cdi3.json", recursive=True):
               with open(c_file, "r", encoding="utf-8") as f:
-                  c_data = json.load(f)
-                  for p in c_data.get("Parameters", []):
+                  for p in json.load(f).get("Parameters", []):
                       nomes_cdi[p.get("Id")] = p.get("Name", "")
 
-          print("Grupos oficiais encontrados no Live2D:", grupos_live2d)
-
-          # 2. Carregar o .inp gerado pelo MINT
           with open("saida/avatar.inp", "rb") as f:
-              magic = f.read(8)
+              f.read(8)
               json_len = struct.unpack(">I", f.read(4))[0]
               data = json.loads(f.read(json_len).decode("utf-8"))
-              resto_binario = f.read()
 
-          # 3. Mapear parametros oficiais usando .model3.json + .cdi3.json
-          ids_piscar = grupos_live2d.get("EyeBlink", [])
-          ids_boca = grupos_live2d.get("LipSync", [])
-          nomes_existentes = {p.get("name") for p in data.get("param", [])}
-          novos_params = []
-          proximo_uuid = 9800
-
+          print("=== PARAMETROS REAIS DO MODELO ===")
           for p in data.get("param", []):
               pid = p.get("name", "")
-              nome_legivel = nomes_cdi.get(pid, pid).lower()
-              pid_low = pid.lower()
-              alvos = []
+              print(f"UUID: {p.get('uuid')} | ID: {pid} | NomeLive2D: {nomes_cdi.get(pid, 'N/A')} | Eixos: {len(p.get('axis_points', []))}")
 
-              # Grupos oficiais do .model3.json (100% precisos)
-              if pid in ids_piscar:
-                  if "r" in pid_low or "dir" in nome_legivel:
-                      alvos.append("Eye:: Right:: Open")
-                  else:
-                      alvos.append("Eye:: Left:: Open")
-              if pid in ids_boca:
-                  alvos.extend(["Mouth:: Open", "Mouth:: Shape"])
-
-              # Mapeamento por ID oficial Cubism ou nome no CDI3
-              if pid in ["ParamAngleX", "AngleX"] or "cabeca x" in nome_legivel or "cabeça x" in nome_legivel:
-                  alvos.append("Head:: Yaw")
-              elif pid in ["ParamAngleY", "AngleY"] or "cabeca y" in nome_legivel or "cabeça y" in nome_legivel:
-                  alvos.append("Head:: Pitch")
-              elif pid in ["ParamAngleZ", "AngleZ"] or "cabeca z" in nome_legivel or "cabeça z" in nome_legivel:
-                  alvos.append("Head:: Roll")
-              elif pid in ["ParamBodyAngleX", "BodyX"] or "corpo x" in nome_legivel:
-                  alvos.append("Body:: Yaw")
-              elif pid in ["ParamBodyAngleY", "BodyY"] or "corpo y" in nome_legivel:
-                  alvos.append("Body:: Pitch")
-              elif pid in ["ParamBodyAngleZ", "BodyZ"] or "corpo z" in nome_legivel:
-                  alvos.append("Body:: Roll")
-              elif pid in ["ParamMouthOpenY", "MouthOpen"] or ("boca" in nome_legivel and "abr" in nome_legivel):
-                  alvos.extend(["Mouth:: Open", "Mouth:: Shape"])
-              elif pid in ["ParamEyeLOpen"] or ("olho" in nome_legivel and "e" in nome_legivel and "abr" in nome_legivel):
-                  alvos.append("Eye:: Left:: Open")
-              elif pid in ["ParamEyeROpen"] or ("olho" in nome_legivel and "d" in nome_legivel and "abr" in nome_legivel):
-                  alvos.append("Eye:: Right:: Open")
-
-              for alvo in set(alvos):
-                  if alvo not in nomes_existentes:
-                      copia = copy.deepcopy(p)
-                      copia["uuid"] = proximo_uuid
-                      copia["name"] = alvo
-                      proximo_uuid += 1
-                      novos_params.append(copia)
-                      nomes_existentes.add(alvo)
-
-          data["param"].extend(novos_params)
-
-          # 4. Ativar balanco da cauda e fisica secundaria sem distorcer malhas
-          def ajustar_fisica_e_olhos(no):
-              nome = no.get("name", "").lower()
-              tipo = no.get("type", "")
-              if tipo == "SimplePhysics":
-                  if no.get("gravity", 0) == 0:
-                      no["gravity"] = 1.0
-                  no["damping"] = min(no.get("damping", 0.5), 0.30)
-                  no["frequency"] = max(no.get("frequency", 1.5), 2.5)
+          print("\n=== PARTES DO ROSTO E CAUDA ===")
+          def listar_rosto(no):
+              nome = no.get("name", "")
+              nl = nome.lower()
+              if any(k in nl for k in ["olho", "esclera", "iris", "pupila", "cilios", "palpebra", "boca", "mouth", "lip", "cauda", "rabo"]):
+                  print(f"UUID: {no.get('uuid')} | Nome: {nome} | Tipo: {no.get('type')}")
               for filho in no.get("children", []):
-                  ajustar_fisica_e_olhos(filho)
-
-          ajustar_fisica_e_olhos(data["nodes"])
-
-          novo_json = json.dumps(data).encode("utf-8")
-          with open("saida/avatar_final.inp", "wb") as f:
-              f.write(magic)
-              f.write(struct.pack(">I", len(novo_json)))
-              f.write(novo_json)
-              f.write(resto_binario)
-
-          print(f"Concluido! {len(novos_params)} parametros sincronizados direto do Live2D.")
+                  listar_rosto(filho)
+          listar_rosto(data["nodes"])
           EOF
-
-      - name: Salvar resultado para download
-        uses: actions/upload-artifact@v4
-        with:
-          name: modelo-inochi2d-final
-          path: saida/
